@@ -1,0 +1,205 @@
+# GitLab CI: build images + publish Helm packages
+# - Merge Requests  → images tagged mr-<iid>, chart published to Helm channel "devel"
+# - main/master     → images tagged with chart version + latest, chart published to "stable"
+# - tags (vX.Y.Z)   → release images + stable chart at that version
+#
+# Requirements (usually already true on GitLab.com / self-hosted):
+# - Container Registry enabled
+# - Package Registry enabled (Settings → General → Visibility)
+# - CI_JOB_TOKEN allowed to push packages (Settings → CI/CD → Job token permissions)
+
+stages:
+  - build
+  - package
+  - publish
+
+variables:
+  HELM_VERSION: "3.14.4"
+  DOCKER_TLS_CERTDIR: "/certs"
+  # Override if you use a different chart path
+  CHART_DIR: charts/kub-insights
+  # MR packages go to devel; protected branches/tags go to stable
+  HELM_CHANNEL_MR: devel
+  HELM_CHANNEL_RELEASE: stable
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_TAG
+    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_COMMIT_BRANCH == "master"
+
+.default_tags: &default_tags
+  # Uncomment if your runners use tags:
+  # tags: [docker]
+
+.docker_job:
+  <<: *default_tags
+  image: docker:24.0.5
+  services:
+    - docker:24.0.5-dind
+  before_script:
+    - docker info
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+
+.helm_job:
+  <<: *default_tags
+  image: alpine/helm:${HELM_VERSION}
+  before_script:
+    - apk add --no-cache curl bash git grep
+    - helm version
+
+# Resolve CHART_VERSION / APP_VERSION / IMAGE tags for this pipeline
+.set_versions: &set_versions
+  - |
+    set -euo pipefail
+    BASE_CHART_VERSION=$(grep '^version:' "${CHART_DIR}/Chart.yaml" | awk '{print $2}' | tr -d '"')
+    if [ -n "${CI_COMMIT_TAG:-}" ]; then
+      APP_VERSION="${CI_COMMIT_TAG#v}"
+      CHART_VERSION="${APP_VERSION}"
+      CHANNEL="${HELM_CHANNEL_RELEASE}"
+    elif [ "${CI_PIPELINE_SOURCE}" = "merge_request_event" ]; then
+      # Unique prerelease so each MR push publishes a new package
+      APP_VERSION="${BASE_CHART_VERSION}-mr.${CI_MERGE_REQUEST_IID}.${CI_PIPELINE_IID}"
+      CHART_VERSION="${APP_VERSION}"
+      CHANNEL="${HELM_CHANNEL_MR}"
+    else
+      # default branch
+      APP_VERSION="${BASE_CHART_VERSION}.${CI_PIPELINE_IID}"
+      CHART_VERSION="${APP_VERSION}"
+      CHANNEL="${HELM_CHANNEL_RELEASE}"
+    fi
+    API_IMAGE="${CI_REGISTRY_IMAGE}/api:${APP_VERSION}"
+    WEB_IMAGE="${CI_REGISTRY_IMAGE}/web:${APP_VERSION}"
+    export APP_VERSION CHART_VERSION CHANNEL API_IMAGE WEB_IMAGE BASE_CHART_VERSION
+    echo "APP_VERSION=${APP_VERSION}"
+    echo "CHART_VERSION=${CHART_VERSION}"
+    echo "CHANNEL=${CHANNEL}"
+    echo "API_IMAGE=${API_IMAGE}"
+    echo "WEB_IMAGE=${WEB_IMAGE}"
+    # Persist for later jobs via dotenv (no leading spaces)
+    {
+      echo "APP_VERSION=${APP_VERSION}"
+      echo "CHART_VERSION=${CHART_VERSION}"
+      echo "CHANNEL=${CHANNEL}"
+      echo "API_IMAGE=${API_IMAGE}"
+      echo "WEB_IMAGE=${WEB_IMAGE}"
+    } > versions.env
+
+resolve_versions:
+  stage: .pre
+  <<: *default_tags
+  image: alpine:3.20
+  script:
+    - apk add --no-cache bash grep
+    - *set_versions
+  artifacts:
+    reports:
+      dotenv: versions.env
+
+build_images:
+  extends: .docker_job
+  stage: build
+  needs:
+    - job: resolve_versions
+      artifacts: true
+  script:
+    - |
+      set -euo pipefail
+      docker build -t "${API_IMAGE}" -t "${CI_REGISTRY_IMAGE}/api:mr-${CI_MERGE_REQUEST_IID:-none}" ./api
+      docker build -t "${WEB_IMAGE}" -t "${CI_REGISTRY_IMAGE}/web:mr-${CI_MERGE_REQUEST_IID:-none}" ./web
+      docker push "${API_IMAGE}"
+      docker push "${WEB_IMAGE}"
+      if [ "${CI_PIPELINE_SOURCE}" = "merge_request_event" ]; then
+        docker push "${CI_REGISTRY_IMAGE}/api:mr-${CI_MERGE_REQUEST_IID}"
+        docker push "${CI_REGISTRY_IMAGE}/web:mr-${CI_MERGE_REQUEST_IID}"
+      fi
+      if [ -n "${CI_COMMIT_TAG:-}" ] || [ "${CI_COMMIT_BRANCH:-}" = "${CI_DEFAULT_BRANCH:-}" ] || [ "${CI_COMMIT_BRANCH:-}" = "main" ] || [ "${CI_COMMIT_BRANCH:-}" = "master" ]; then
+        docker tag "${API_IMAGE}" "${CI_REGISTRY_IMAGE}/api:latest"
+        docker tag "${WEB_IMAGE}" "${CI_REGISTRY_IMAGE}/web:latest"
+        docker push "${CI_REGISTRY_IMAGE}/api:latest"
+        docker push "${CI_REGISTRY_IMAGE}/web:latest"
+      fi
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_COMMIT_BRANCH == "master"
+    - if: $CI_COMMIT_TAG
+
+package_helm:
+  extends: .helm_job
+  stage: package
+  needs:
+    - job: resolve_versions
+      artifacts: true
+  script:
+    - |
+      set -euo pipefail
+      # Stamp chart metadata + default image repos for this build
+      sed -i "s/^version:.*/version: ${CHART_VERSION}/" "${CHART_DIR}/Chart.yaml"
+      sed -i "s/^appVersion:.*/appVersion: \"${APP_VERSION}\"/" "${CHART_DIR}/Chart.yaml"
+      sed -i "s|repository: kubinsights/api|repository: ${CI_REGISTRY_IMAGE}/api|" "${CHART_DIR}/values.yaml"
+      sed -i "s|repository: kubinsights/web|repository: ${CI_REGISTRY_IMAGE}/web|" "${CHART_DIR}/values.yaml"
+      # Replace both tag lines under image.api / image.web (simple global stamp)
+      sed -i "s|tag: \"0.1.0\"|tag: \"${APP_VERSION}\"|g" "${CHART_DIR}/values.yaml"
+
+      mkdir -p dist/helm
+      helm lint "${CHART_DIR}"
+      helm package "${CHART_DIR}" \
+        --destination dist/helm \
+        --version "${CHART_VERSION}" \
+        --app-version "${APP_VERSION}"
+      cp "${CHART_DIR}/values-gke.yaml" dist/helm/values-gke.yaml
+      ls -la dist/helm
+  artifacts:
+    name: "helm-${CHART_VERSION}"
+    paths:
+      - dist/helm/
+    expire_in: 14 days
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_COMMIT_BRANCH == "master"
+    - if: $CI_COMMIT_TAG
+
+publish_helm:
+  extends: .helm_job
+  stage: publish
+  needs:
+    - job: resolve_versions
+      artifacts: true
+    - job: package_helm
+      artifacts: true
+  script:
+    - |
+      set -euo pipefail
+      CHART_TGZ="dist/helm/kub-insights-${CHART_VERSION}.tgz"
+      test -f "${CHART_TGZ}"
+
+      echo "Publishing ${CHART_TGZ} to Helm channel '${CHANNEL}'"
+      curl --fail --show-error --request POST \
+        --form "chart=@${CHART_TGZ}" \
+        --user "gitlab-ci-token:${CI_JOB_TOKEN}" \
+        "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/helm/api/${CHANNEL}/charts"
+
+      echo "Publishing generic package for easy download"
+      curl --fail --show-error --request PUT \
+        --header "JOB-TOKEN: ${CI_JOB_TOKEN}" \
+        --upload-file "${CHART_TGZ}" \
+        "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/kub-insights/${CHART_VERSION}/kub-insights-${CHART_VERSION}.tgz"
+
+      echo "Done."
+      echo "Helm repo URL:"
+      echo "  ${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/helm/${CHANNEL}"
+      echo "Install preview (MR/devel):"
+      echo "  helm repo add kub-insights ${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/helm/${CHANNEL} --username gitlab-ci-token --password <TOKEN>"
+      echo "  helm upgrade --install kub-insights kub-insights/kub-insights --version ${CHART_VERSION} -n kub-insights --create-namespace"
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_COMMIT_BRANCH == "master"
+    - if: $CI_COMMIT_TAG

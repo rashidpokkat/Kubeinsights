@@ -1,0 +1,14 @@
+1. Get the application URL by running these commands:
+{{- if .Values.ingress.enabled }}
+{{- range $host := .Values.ingress.hosts }}
+  http{{ if $.Values.ingress.tls }}s{{ end }}://{{ $host.host }}
+{{- end }}
+{{- else }}
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ .Release.Name }}-web 8088:{{ .Values.service.web.port }}
+  Then open http://localhost:8088
+{{- end }}
+
+2. Kub Insights is read-only. Recommendations include kubectl/YAML for you to apply manually.
+
+3. Optional Prometheus:
+  --set config.prometheusUrl=http://prometheus-server.monitoring.svc:80

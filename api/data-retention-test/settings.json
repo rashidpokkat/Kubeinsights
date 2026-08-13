@@ -1,0 +1,8 @@
+{
+  "ignoredNamespaces": [
+    "kube-system",
+    "kube-public",
+    "kube-node-lease"
+  ],
+  "retentionDays": 7
+}

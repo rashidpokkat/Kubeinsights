@@ -1,0 +1,84 @@
+replicaCount:
+  api: 1
+  web: 1
+
+image:
+  api:
+    repository: kubinsights/api
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+  web:
+    repository: kubinsights/web
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+
+# For private registries (GitLab Container Registry on GKE)
+imagePullSecrets: []
+
+serviceAccount:
+  create: true
+  name: kub-insights
+  annotations: {}
+
+rbac:
+  create: true
+
+config:
+  headroom: "1.3"
+  lookbackMinutes: "60"
+  refreshSeconds: "300"
+  prometheusUrl: ""
+  demoMode: "false"
+  authToken: ""
+  ignoreNamespaces: "kube-system,kube-public,kube-node-lease"
+  pvcAlertThresholdPct: "80"
+  nodeAlertThresholdPct: "80"
+  restartAlertThreshold: "3"
+  overAllocThresholdPct: "40"
+  retentionDays: "2"
+
+service:
+  api:
+    type: ClusterIP
+    port: 8080
+  web:
+    type: ClusterIP
+    port: 80
+
+ingress:
+  enabled: false
+  className: ""
+  hosts:
+    - host: kub-insights.local
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+resources:
+  api:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  web:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+
+persistence:
+  enabled: true
+  size: 1Gi
+  storageClass: ""
+
+networkPolicy:
+  enabled: false
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

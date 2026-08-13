@@ -1,0 +1,8 @@
+.git/
+.gitignore
+*.tgz
+*.bak
+tmp/
+dist/
+node_modules/
+.DS_Store

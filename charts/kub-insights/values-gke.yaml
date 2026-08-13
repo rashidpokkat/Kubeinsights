@@ -1,0 +1,75 @@
+# GKE-oriented defaults (override image.* from CI)
+# Usage:
+#   helm upgrade --install kub-insights kub-insights/kub-insights \
+#     -n kub-insights --create-namespace \
+#     -f values-gke.yaml \
+#     --set image.api.repository=registry.gitlab.com/<group>/<project>/api \
+#     --set image.api.tag=<version> \
+#     --set image.web.repository=registry.gitlab.com/<group>/<project>/web \
+#     --set image.web.tag=<version>
+
+replicaCount:
+  api: 1
+  web: 1
+
+image:
+  api:
+    pullPolicy: IfNotPresent
+  web:
+    pullPolicy: IfNotPresent
+
+# Create on GKE if GitLab registry is private:
+#   kubectl -n kub-insights create secret docker-registry gitlab-registry \
+#     --docker-server=registry.gitlab.com \
+#     --docker-username=<deploy-token-user> \
+#     --docker-password=<deploy-token> \
+#     --docker-email=ci@example.com
+imagePullSecrets:
+  - name: gitlab-registry
+
+config:
+  demoMode: "false"
+  # Point at your in-cluster Prometheus if present, e.g.:
+  # prometheusUrl: "http://prometheus-server.monitoring.svc:80"
+  prometheusUrl: ""
+  ignoreNamespaces: "kube-system,kube-public,kube-node-lease,gke-managed-system,gmp-system,gmp-public"
+  pvcAlertThresholdPct: "80"
+  nodeAlertThresholdPct: "80"
+  restartAlertThreshold: "3"
+  overAllocThresholdPct: "40"
+  retentionDays: "2"
+
+persistence:
+  enabled: true
+  size: 2Gi
+  # GKE Autopilot / Standard SSD
+  storageClass: "standard-rwo"
+
+ingress:
+  enabled: false
+  className: "gce"
+  # hosts:
+  #   - host: kub-insights.example.com
+  #     paths:
+  #       - path: /
+  #         pathType: Prefix
+
+resources:
+  api:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  web:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+
+# Prefer non-preemptible for the advisor itself
+nodeSelector: {}
+tolerations: []

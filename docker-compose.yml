@@ -1,0 +1,22 @@
+# Optional local compose for demo (no Kubernetes required)
+services:
+  kub-insights-api:
+    build: ./api
+    ports:
+      - "8080:8080"
+    environment:
+      DEMO_MODE: "true"
+      DATA_DIR: /data
+      HEADROOM: "1.3"
+      REFRESH_SECONDS: "60"
+    volumes:
+      - api-data:/data
+  web:
+    build: ./web
+    ports:
+      - "8088:80"
+    depends_on:
+      - kub-insights-api
+
+volumes:
+  api-data:

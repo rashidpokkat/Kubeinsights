@@ -1,0 +1,26 @@
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-api
+  labels:
+    app.kubernetes.io/name: kub-insights
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kub-insights
+      app.kubernetes.io/component: api
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: kub-insights
+      ports:
+        - protocol: TCP
+          port: 8080
+  egress:
+    - {} # Allow DNS, K8s API, metrics, cloud pricing — tighten in production
+{{- end }}
